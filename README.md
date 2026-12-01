@@ -768,6 +768,9 @@ from, and `git push` is the deploy.
 | `js/share.js` | A finished daily, as three lines you can paste. Pure, so it has a test. |
 | `js/reminders.js` | The daily reminder: local notifications for the next seven days, rebuilt on launch, resume and every finished daily. The plan is pure, so it has a test. |
 | `js/purchases.js` | Remove Ads: the one in-app purchase, Restore, and the cache of who owns it. |
+| `js/review.js` | "Do you like Color Flood?": when it may appear, the store links, and the feedback sent to Firestore. |
+| `js/review-config.js` | Every setting and sentence of the review prompt, and its placeholders. |
+| `firestore.rules` | Firestore security rules: create-only feedback, everything else refused. |
 | `js/haptics.js` | The taps you feel. The same three moments the sound marks, native only. |
 | `js/ads.js` | When an interstitial is allowed to appear, and the Unity calls that show it. A no-op off a phone. |
 | `vendor/unity-ads.js` | The shared `@politecarrot/capacitor-unity-ads` client, copied from `node_modules` by `scripts/sync-www.js`. |
@@ -985,6 +988,51 @@ works. `test/purchases.test.js` covers fresh install, buying, the separate
 key, the native cache, refunds, a failed query, cancel, pending, Android
 acknowledging, "already owned", Restore, a stale query, Ask to Buy and the
 web; `test/ads.test.js` covers Unity never starting and a refund.
+
+### "Do you like Color Flood?"
+
+A two-step review prompt: **Yes** goes to the store's review page, **Not
+really** opens a short feedback form that is sent to Firestore. Everything
+you might want to change — wording, numbers, store IDs, where feedback goes —
+is in **`js/review-config.js`**; `js/review.js` is the logic and `app.js`
+draws the two dialogs.
+
+**When.** After the player has finished campaign level 5 in either mode, or
+3 daily puzzles, whichever is first (`MIN_LEVEL`, `MIN_DAILIES`). Only at the
+seam after a win card, and **before** the next board is dealt — the next
+board waits for the dialog — so it never sits over a board being played.
+Never in the first launch (`MIN_LAUNCHES`), never at a seam where an ad has
+just played, and never on a platform where Yes would lead nowhere (iOS until
+`IOS_APP_ID` is filled in; the web unless a store version is live). When it
+appears, the daily reminder offer waits for another seam.
+
+**How often.** At most once every 30 days (`COOLDOWN_DAYS`); "Not now", the
+back button and Escape bring it back after 7 (`SNOOZE_DAYS`); never again
+after Yes or after feedback is sent. Kept in the save as `saved.review`, which
+Reset progress leaves alone.
+
+**Yes.** iOS opens `https://apps.apple.com/app/id<IOS_APP_ID>?action=write-review`;
+Android opens `market://details?id=com.politecarrot.colorflood`, then the
+`https://play.google.com/...` page if nothing caught it within 1.5 s. The web
+shows a link for each live store.
+
+**Not really.** A message (required, up to 1000 characters) and an optional
+email. A failed send keeps the text and says so; success says "Thanks!". It is
+written with **Firestore's REST API** — one HTTPS request, no Firebase SDK,
+the same on iOS, Android and the web (native HTTP on a phone, `fetch` on the
+web) — to `feedback` in project `color-flood-730d7`, with `message`, `email`
+(or null), `gameId`, `appVersion`, `platform`, `osVersion`, `deviceModel`
+(from `@capacitor/device`), `locale`, `levelReached` and a server-set
+`createdAt`. **`firestore.rules`** allows creating exactly that document and
+nothing else: no reads, updates or deletes from the app. Deploy them with
+`firebase deploy --only firestore:rules` (`firebase.json` and `.firebaserc`
+point at the project). View feedback at
+https://console.firebase.google.com/project/color-flood-730d7/firestore/data/~2Ffeedback
+
+**Testing.** Open the page with `?review=force` to show it a moment after
+loading; in the app, set `DEBUG: true` in the config and tap the "Settings"
+title five times. A forced prompt records nothing. `test/review.test.js`
+covers every rule above, the store links and the Firestore document.
 
 ## Seeds
 

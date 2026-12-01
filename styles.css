@@ -1128,6 +1128,54 @@ input:focus-visible {
 .modal__note { margin: 14px 0 0; min-height: 0; font-size: 14px; color: var(--ink-soft); }
 .modal__note:empty { margin: 0; }
 
+/* ───────── "Do you like Color Flood?" and its feedback form ─────────
+   Built from the game's own parts: the home screen's three bobbing squares,
+   the modal, the buttons. The fields wear the same ink outline and paper as
+   the settings cards. 16px text in the fields is not a style choice: iOS
+   zooms the whole page into any field with smaller text, and does not zoom
+   back out. */
+.review__mark { margin-bottom: 12px; }
+.review__later { display: block; margin: 12px auto 0; padding: 6px 12px; font-size: 14px; }
+.review__stores { display: grid; gap: 10px; margin-top: 18px; }
+.review__stores a { text-decoration: none; }
+.review__stores a[hidden] { display: none; }
+#overlay-review .modal { max-width: 360px; }
+#overlay-feedback .modal { max-width: 440px; text-align: left; }
+#overlay-feedback h2, #overlay-feedback #feedback-line { text-align: center; }
+.field { display: block; margin-top: 16px; }
+.field__label {
+  display: block;
+  margin-bottom: 6px;
+  font-family: "Baloo 2", sans-serif;
+  font-weight: 800;
+  font-size: 15px;
+  line-height: 1.2;
+}
+.field__input {
+  display: block;
+  width: 100%;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--paper-warm);
+  border: var(--stroke) solid var(--ink);
+  border-radius: 14px;
+  padding: 10px 12px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.field__input:focus { outline: none; box-shadow: 0 0 0 3px var(--gold); }
+.field__input--area { resize: none; min-height: 7.5em; line-height: 1.4; }
+.field__count { display: block; text-align: right; margin-top: 4px; font-size: 12px; color: var(--ink-soft); }
+.field__error { margin: 10px 0 0; font-size: 14px; color: var(--danger); text-align: center; }
+.field__error:empty { margin: 0; }
+/* Short phones with the keyboard up: a smaller box, so Send stays in reach. */
+@media (max-height: 560px) {
+  .field__input--area { min-height: 4.5em; }
+  #overlay-feedback .modal { padding: 20px; }
+}
+
 .howto { margin: 14px 0 0; padding-left: 22px; color: var(--ink-soft); font-size: 15px; }
 .howto li { margin-bottom: 10px; }
 .howto b { color: var(--ink); }

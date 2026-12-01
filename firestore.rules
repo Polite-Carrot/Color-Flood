@@ -1,0 +1,48 @@
+rules_version = '2';
+
+// Color Flood — Firestore security rules.
+//
+// The game writes one kind of document: a piece of player feedback in
+// /feedback, created through the REST API by js/review.js. Players can only
+// CREATE one, and only in exactly that shape. Nobody can read, change or
+// delete feedback from the app; read it in the Firebase console, which uses
+// your Google account rather than these rules.
+//
+// Deploy with:  firebase deploy --only firestore:rules
+// This file replaces the project's whole ruleset, so anything not allowed
+// here is refused, including any collection added later.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isString(v, min, max) {
+      return v is string && v.size() >= min && v.size() <= max;
+    }
+
+    function isValidFeedback(d) {
+      return d.keys().hasOnly(['message', 'email', 'gameId', 'appVersion', 'platform',
+                               'osVersion', 'deviceModel', 'locale', 'levelReached', 'createdAt'])
+        && d.keys().hasAll(['message', 'email', 'gameId', 'appVersion', 'platform',
+                            'osVersion', 'deviceModel', 'locale', 'levelReached', 'createdAt'])
+        && isString(d.message, 1, 1000)
+        && (d.email == null || isString(d.email, 3, 254))
+        && isString(d.gameId, 1, 64)
+        && isString(d.appVersion, 1, 64)
+        && d.platform in ['ios', 'android', 'web']
+        && isString(d.osVersion, 1, 64)
+        && isString(d.deviceModel, 1, 128)
+        && isString(d.locale, 1, 35)
+        && d.levelReached is int && d.levelReached >= 0 && d.levelReached <= 100000
+        && d.createdAt == request.time;
+    }
+
+    match /feedback/{id} {
+      allow create: if isValidFeedback(request.resource.data);
+      allow read, update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
