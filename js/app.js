@@ -21,7 +21,7 @@ import { persist, readLocal, restore } from "./store.js";
 import { Reminders, hourLabel, readReminder } from "./reminders.js";
 import { Purchases } from "./purchases.js";
 import { REVIEW } from "./review-config.js";
-import { checkFeedback, deviceInfo, eligible, levelReached, readReviewState, requestReview, sendFeedback } from "./review.js";
+import { Review, checkFeedback, deviceInfo, levelReached, readReviewState, sendFeedback } from "./review.js";
 /* ------------------------------------------------------------------ scaffolding */
 const $ = (id) => {
     const el = document.getElementById(id);
@@ -35,6 +35,13 @@ function show(screen) {
     $(screen).classList.add('is-active');
     if (screen === 'screen-home')
         paintHome();
+    /* The store's review pop-up (review.js): a level starting means the
+       moment after the last finished game has passed; any other screen may be
+       the calm one it is waiting for. */
+    if (screen === 'screen-game')
+        Review.noteLevelStart();
+    else
+        Review.atCalm();
 }
 function openOverlay(id) { $(id).hidden = false; }
 function closeOverlay(id) { $(id).hidden = true; }
@@ -47,8 +54,9 @@ const DEFAULTS = {
     /* The daily reminder's on/off, hour, and whether it has been offered. A
        setting, not progress: Reset progress leaves it alone. */
     reminder: readReminder(null),
-    /* When the store review sheet was last asked for (review.js). A setting,
-       like the reminder: Reset progress leaves it alone. */
+    /* The store review pop-up's launch count, games finished and when it last
+       asked (review.js). A setting, like the reminder: Reset progress leaves
+       it alone. */
     review: readReviewState(null),
     /* Random boards won. The campaigns and the calendar already record
        themselves; this is the one kind of finished puzzle nothing else counts,
@@ -490,6 +498,8 @@ function finish() {
         home.textContent = 'Menu';
     }
     Track.event('puzzle_done', { ...where(), moves: used, over_par: used - game.level.par });
+    /* Every finished game counts towards the review pop-up, replays too. */
+    Review.noteGameFinished(puzzlesFinished());
     Sound.win();
     Haptics.win();
     /* One finished board towards the ad cadence. Counted here, at the win
@@ -866,53 +876,41 @@ function wire() {
        allowed to appear: the card is closed, the ad is offered the seam, and
        whatever comes next happens after it. Nothing here interrupts a board
        being played, and the awaits are no-ops on the web build. */
-    /* After the ad seam: the store's own review sheet, when the rules allow
-       (review-config.js) — never at a seam where an ad has just played. When
-       it is asked for, the reminder offer waits for another seam rather than
-       stack a second dialog on it. */
-    $('win-again').addEventListener('click', async () => {
-        closeOverlay('overlay-win');
+    $('win-again').addEventListener('click', () => {
         const was = session?.kind;
-        const asked = !(await Ads.maybeShow()) && askForReview();
-        dealRandom($('again'));
-        if (!asked)
-            void maybeOfferReminder(was);
+        void leaveWin(() => dealRandom($('again')), was);
     });
-    $('win-next').addEventListener('click', async () => {
-        closeOverlay('overlay-win');
+    $('win-next').addEventListener('click', () => {
         const at = session?.campaign;
-        const asked = !(await Ads.maybeShow()) && askForReview();
-        if (at)
-            playCampaign(at.mode, at.n + 1, $('win-next'));
-        if (!asked)
-            void maybeOfferReminder('campaign');
+        void leaveWin(() => {
+            if (at)
+                playCampaign(at.mode, at.n + 1, $('win-next'));
+        }, 'campaign');
     });
-    $('win-retry').addEventListener('click', async () => {
-        closeOverlay('overlay-win');
-        const asked = !(await Ads.maybeShow()) && askForReview();
-        if (!session)
-            return;
-        restart(session.game);
-        session.hintsLeft = HINTS;
-        session.hinted = -1;
-        Track.event('puzzle_start', where());
-        paint();
-        say('');
-        if (!asked)
-            void maybeOfferReminder(session.kind);
+    $('win-retry').addEventListener('click', () => {
+        void leaveWin(() => {
+            if (!session)
+                return;
+            restart(session.game);
+            session.hintsLeft = HINTS;
+            session.hinted = -1;
+            /* Straight into another go: the review pop-up waits for a later game. */
+            Review.noteLevelStart();
+            Track.event('puzzle_start', where());
+            paint();
+            say('');
+        }, session?.kind);
     });
-    $('win-home').addEventListener('click', async () => {
-        closeOverlay('overlay-win');
+    $('win-home').addEventListener('click', () => {
         const was = session;
-        const asked = !(await Ads.maybeShow()) && askForReview();
-        if (was?.kind === 'daily') {
-            paintDailyScreen();
-            show('screen-daily');
-        }
-        else
-            show('screen-home');
-        if (!asked)
-            void maybeOfferReminder(was?.kind);
+        void leaveWin(() => {
+            if (was?.kind === 'daily') {
+                paintDailyScreen();
+                show('screen-daily');
+            }
+            else
+                show('screen-home');
+        }, was?.kind);
     });
     wireFeedback();
     /* The offer. Permission is asked here, after "Remind me", and nowhere
@@ -1430,24 +1428,50 @@ async function restorePurchases() {
         : 'No Remove Ads purchase found for this ' + (ios ? 'Apple ID.' : 'Google account.'));
 }
 /* ------------------------------------------------------------------ review and feedback */
-/* The store's own review sheet. Asked for at the seam after a win card once
-   the rules in review-config.js allow: campaign level 25 finished, no ad in
-   the last 90 seconds, not asked in the last 30 days. Fire and forget: the
-   system decides whether the sheet shows and never says, so the next board
-   does not wait on it. Returns whether it was asked for. */
 const platformName = () => (window.Capacitor?.isNativePlatform?.() ? window.Capacitor.getPlatform() : 'web');
-function askForReview(force = false) {
-    const now = Date.now();
-    if (!force) {
-        const ctx = { platform: platformName(), levelReached: levelReached(saved.progress), lastAdAt: Ads.lastShownAt };
-        if (!eligible(saved.review, ctx, now))
-            return false;
-        saved.review = { ...saved.review, lastAskedAt: now };
-        save();
+/* Every way forward from the win card (Next level, New puzzle, Play again,
+   Menu / Calendar) comes through here: the interstitial if one is due, then
+   where the button goes, then the reminder offer. The store's review pop-up
+   (review.js) is held until all of that is settled, and is dropped for this
+   game if the ad or the reminder offer came up: never straight after another
+   card. Only then, if the button led to a calm screen, may it ask. */
+let leaving = false;
+async function leaveWin(go, kind) {
+    if (leaving)
+        return;
+    leaving = true;
+    Review.hold(true);
+    try {
+        closeOverlay('overlay-win');
+        let adShown = false;
+        try {
+            adShown = await Ads.maybeShow();
+        }
+        catch { /* no ad */ }
+        if (adShown)
+            Review.noteOtherCard();
+        go();
+        try {
+            await maybeOfferReminder(kind);
+        }
+        catch { /* no offer */ }
     }
-    void requestReview();
-    Track.event('review_request', { level: levelReached(saved.progress), forced: force });
-    return true;
+    finally {
+        leaving = false;
+        Review.hold(false);
+        Review.atCalm();
+    }
+}
+/* Where the store's review pop-up may appear: the menu and the lists, with
+   nothing open over them. Not the board, not the win card, not under any
+   dialog, not while an ad is up or the app is in the background. */
+const CALM_SCREENS = ['screen-home', 'screen-levels', 'screen-random', 'screen-daily'];
+function isCalm() {
+    if (document.visibilityState === 'hidden' || Ads.showing)
+        return false;
+    if (document.querySelector('.overlay:not([hidden])'))
+        return false;
+    return CALM_SCREENS.some((id) => $(id).classList.contains('is-active'));
 }
 /* Settings → Send feedback. It opens over Settings, and closing it goes back
    there. */
@@ -1520,21 +1544,6 @@ function wireFeedback() {
     });
     $('feedback-cancel').addEventListener('click', closeFeedback);
     $('feedback-close').addEventListener('click', closeFeedback);
-    /* Testing: with REVIEW.DEBUG on, five taps on the Settings title ask for
-       the review sheet at once, ignoring the rules and recording nothing. */
-    if (REVIEW.DEBUG) {
-        let taps = [];
-        $('settings-title').addEventListener('click', () => {
-            const now = Date.now();
-            taps = taps.filter((t) => now - t < 3000).concat(now);
-            if (taps.length < 5)
-                return;
-            taps = [];
-            closeOverlay('overlay-settings');
-            askForReview(true);
-        });
-        window.colorFloodReview = () => askForReview(true);
-    }
 }
 /* ------------------------------------------------------------------ the daily reminder */
 /* As in Color Match & Merge (the capacitor-game-services skill): one switch,
@@ -1646,6 +1655,8 @@ async function maybeOfferReminder(kind) {
     lead.textContent = daily ? ''
         : puzzlesFinished() + ' puzzles solved, nice work! There is also a new Daily Puzzle every day.';
     $('reminder-time').textContent = hourLabel(saved.reminder.hour);
+    /* Another card after this game: the review pop-up waits for the next. */
+    Review.noteOtherCard();
     openOverlay('overlay-reminder');
     $('reminder-yes').focus();
     Track.event('reminder_offer', { from: daily ? 'daily' : 'levels' });
@@ -1667,6 +1678,19 @@ async function boot() {
         solved: () => new Set(saved.days),
     });
     wire();
+    /* The store review pop-up keeps its counts in the save, under
+       saved.review. Counted once per launch, here. */
+    Review.use({
+        read: () => saved.review,
+        write: (r) => { saved.review = r; save(); },
+        isCalm,
+        lastAdAt: () => Ads.lastShownAt,
+        track: (name, params) => Track.event(name, params),
+    });
+    Review.noteLaunch();
+    /* For Safari Web Inspector / chrome://inspect: Review.state(),
+       Review.debugShow(), Review.debugReset(). */
+    window.Review = Review;
     /* Before the ad SDK can start: the store's answer (or the cached one,
        offline) is what decides whether it starts at all. */
     Purchases.onChange(() => paintPurchase());

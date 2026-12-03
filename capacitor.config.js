@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
    update, open, run — so `npx cap sync` alone regathers www/ first and can
    never ship a stale bundle. Same arrangement as color-sorting. */
 const root = path.dirname(fileURLToPath(import.meta.url));
-for (const script of ['scripts/check-firebase.js', 'scripts/sync-www.js']) {
+for (const script of ['scripts/check-firebase.js', 'scripts/sync-dependencies.js', 'scripts/sync-www.js']) {
   try {
     execFileSync(process.execPath, [path.join(root, script)], { cwd: root, stdio: 'inherit' });
   } catch {

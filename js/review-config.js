@@ -1,24 +1,43 @@
-/* review-config.js — the store review prompt and the feedback form, in one
- * place: when the review sheet may appear, the feedback form's wording, and
- * where feedback is sent. js/review.js holds the logic and app.js the
+/* review-config.js — the store review pop-up and the feedback form, in one
+ * place: when the review pop-up may be asked for (the `review` block), the
+ * feedback form's wording, and where feedback is sent. js/review.js holds the logic and app.js the
  * screens; neither has a number or a sentence of its own. */
 export const REVIEW = {
     /* The game's name as players see it, and the id written with each piece
        of feedback so one Firestore collection can serve several games. */
     GAME_NAME: 'Color Flood',
     GAME_ID: 'color-flood',
-    /* ── The store review sheet ─────────────────────────────────────────────
-       Apple's and Google's own "Enjoying this app?" sheets, through
-       @capawesome/capacitor-app-review. Asked for at the seam after a win
-       card, once the player has finished campaign level MIN_LEVEL in either
-       mode; never within AD_GAP_SECONDS of an interstitial closing; and at
-       most once every COOLDOWN_DAYS. iOS and Android also apply their own
-       limits on top (Apple: at most 3 times a year), and decide for
-       themselves whether the sheet actually shows. Phones only: the web build
-       has no store sheet. */
-    MIN_LEVEL: 25,
-    AD_GAP_SECONDS: 90,
-    COOLDOWN_DAYS: 30,
+    /* ── The store review pop-up ─────────────────────────────────────────────
+       The stores' own pop-up and nothing else (@capacitor-community/in-app-
+       review): Apple's StoreKit sheet, Google Play's in-app review card. No
+       question of ours comes before it, no stars, and it never opens the
+       store page: Apple guideline 5.6.1 and Google's In-App Review rules
+       forbid all three. Asked for once the player is back on a calm screen
+       (menu, level list, Random, calendar, nothing open over it) after
+       leaving a win card. App only; the website never asks. Every number
+       for it is here. */
+    review: {
+        /* Games finished, all kinds together (both campaigns, the daily,
+           random boards, replays too). 25 = it may ask after the 25th, and
+           after any later one. */
+        minGamesFinished: 25,
+        /* Launches of the app, this one included. 2 = never on the first. */
+        minLaunches: 2,
+        /* At most once in this many days. Apple adds its own limit (3 times
+           in 365 days) and Google an unpublished quota; neither says whether
+           the pop-up showed or what was rated, so all the game remembers is
+           when it last asked. */
+        minDaysBetween: 30,
+        /* Never within this many seconds of an interstitial ad closing. */
+        minSecondsAfterAd: 90,
+        /* Once the player is back on a calm screen, wait this long and check
+           it is still calm before asking. */
+        calmDelayMs: 800,
+        /* Testing only: ask at the first calm moment of every launch,
+           ignoring the numbers above, so a build run from Xcode or Android
+           Studio shows the sheet. Never ship with this true. */
+        debugForce: false,
+    },
     /* ── Feedback (Settings → Send feedback) ───────────────────────────────── */
     MESSAGE_MAX: 1000,
     ANDROID_PACKAGE: 'com.politecarrot.colorflood',
@@ -59,12 +78,4 @@ export const REVIEW = {
         thanksLine: 'Your feedback has been sent.',
         close: 'Close',
     },
-    /* ── Testing ─────────────────────────────────────────────────────────────
-       With DEBUG true, tapping the "Settings" title five times asks for the
-       review sheet straight away, ignoring the rules above (and recording
-       nothing). Apple shows it every time in a build run from Xcode, never in
-       TestFlight; Google shows it only in a build installed from Play (an
-       internal test track or internal app sharing). Keep DEBUG false in
-       release builds. */
-    DEBUG: false,
 };

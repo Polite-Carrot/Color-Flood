@@ -768,8 +768,8 @@ from, and `git push` is the deploy.
 | `js/share.js` | A finished daily, as three lines you can paste. Pure, so it has a test. |
 | `js/reminders.js` | The daily reminder: local notifications for the next seven days, rebuilt on launch, resume and every finished daily. The plan is pure, so it has a test. |
 | `js/purchases.js` | Remove Ads: the one in-app purchase, Restore, and the cache of who owns it. |
-| `js/review.js` | When the store review sheet is asked for, and the feedback sent to Firestore. |
-| `js/review-config.js` | The review sheet's rules and the feedback form's settings and wording. |
+| `js/review.js` | When the store review pop-up is asked for, and the feedback sent to Firestore. |
+| `js/review-config.js` | The review pop-up's numbers (one `review` block) and the feedback form's settings and wording. |
 | `firestore.rules` | Firestore security rules: create-only feedback, everything else refused. |
 | `js/haptics.js` | The taps you feel. The same three moments the sound marks, native only. |
 | `js/ads.js` | When an interstitial is allowed to appear, and the Unity calls that show it. A no-op off a phone. |
@@ -989,27 +989,46 @@ key, the native cache, refunds, a failed query, cancel, pending, Android
 acknowledging, "already owned", Restore, a stale query, Ask to Buy and the
 web; `test/ads.test.js` covers Unity never starting and a refund.
 
-### The review sheet, and feedback
+### The review pop-up, and feedback
 
-**The review sheet is Apple's and Google's own** — `SKStoreReviewController`
-on iOS and Play In-App Review on Android — through
-`@capawesome/capacitor-app-review`. There is no "Do you like…?" question in
-front of it: both stores ask apps not to filter who sees it.
+**The review pop-up is Apple's and Google's own**: the StoreKit sheet on iOS
+and Play's in-app review card on Android, through
+`@capacitor-community/in-app-review` **8.0.0** (pinned). It's the stores' pop-up
+and nothing else: no "Do you like…?" question in front of it, no stars, never
+the store page (Apple guideline 5.6.1, Google's In-App Review guidelines).
 
-The game asks for it at the seam after a win card when all of these hold
-(numbers in **`js/review-config.js`**):
+It is asked for once the player is back on a **calm screen** (the menu, a
+level list, Random, the calendar, with nothing open over it) after leaving a
+win card, when all of these hold. Every number is in the `review` block of
+**`js/review-config.js`**:
 
-- campaign level **25** has been finished, in either mode (`MIN_LEVEL`);
-- no interstitial has closed in the last **90 seconds** (`AD_GAP_SECONDS`),
-  and none played at this seam;
-- it has not been asked for in the last **30 days** (`COOLDOWN_DAYS`).
+- the game just finished was at least the **25th**, every kind counted,
+  replays too (`minGamesFinished`);
+- the app has been opened at least **twice**, so never on the first launch
+  (`minLaunches`);
+- neither the interstitial nor the reminder offer came up on the way from
+  that win card, and the player didn't go straight into another level. If one
+  did, it waits for the next finished game;
+- no interstitial closed in the last **90 seconds** (`minSecondsAfterAd`);
+- it hasn't asked in the last **30 days** (`minDaysBetween`);
+- the screen is still calm **800 ms** later (`calmDelayMs`).
 
-The game only *asks*: the system decides whether the sheet actually appears
-(Apple at most 3 times a year; Google by its own quota) and never reports
-whether the player rated, so the next board does not wait on it. The last ask
-is kept as `saved.review.lastAskedAt`, which Reset progress leaves alone. The
-web build never asks. When the sheet is asked for, the daily reminder offer
-waits for another seam.
+Never mid-level, never over the win card or any dialog, never on the web. The
+system decides whether the pop-up actually appears (Apple at most 3 times in
+365 days, Google by an unpublished quota) and never says whether it did or
+what was rated, so the game only remembers when it last asked:
+`saved.review` = `{ launches, finished, lastAskedAt }`, which Reset progress
+leaves alone. Anything broken there reads as "never asked". With analytics on,
+each ask logs `review_prompt {action: 'requested'}`. `leaveWin`, `isCalm` and
+the `Review.note…` calls in `js/app.js` are the wiring, adapted from Color
+Match & Merge.
+
+**Android build fix.** In-app-review 8.0.0's `android/build.gradle` names
+`proguard-android.txt`, which Android Gradle Plugin 9 refuses.
+`scripts/sync-dependencies.js` rewrites it to `proguard-android-optimize.txt`
+(only on AGP 9+). `capacitor.config.js` runs it before every `cap` command, so
+it survives every `npm install`; after an `npm install`, run `npx cap sync`
+before building.
 
 **Feedback lives in Settings** — "Send feedback" opens a short form: a
 message (required, up to 1000 characters) and an optional email. A failed
@@ -1023,11 +1042,16 @@ creating exactly that document and nothing else. Deploy them with
 `firebase deploy --only firestore:rules`. View feedback at
 https://console.firebase.google.com/project/color-flood-730d7/firestore/data/~2Ffeedback
 
-**Testing.** Set `DEBUG: true` in the config and tap the "Settings" title five
-times to ask for the sheet at once. Apple shows it every time in a build run
-from Xcode and never in TestFlight; Google shows it only in a build installed
-from Play (internal testing or internal app sharing). `test/review.test.js`
-covers the rules, the plugin call and the feedback document.
+**Testing.** Set `debugForce: true` in the `review` block. The pop-up is then
+asked for at the first calm moment of every launch, ignoring the rules. Never
+ship it on; a test fails if it is. Apple shows the sheet every time in a build
+run from Xcode, but it can't be submitted there, and never in TestFlight.
+Google shows the card only in a build installed from Play (the internal
+testing track or internal app sharing). From Safari Web Inspector or
+chrome://inspect: `Review.state()` says why it would or wouldn't ask now,
+`Review.debugShow()` asks now, and `Review.debugReset()` forgets the last ask.
+`test/review.test.js` covers every rule, the build fix and the feedback
+document.
 
 ## Seeds
 
