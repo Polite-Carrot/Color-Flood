@@ -1,124 +1,73 @@
-/* review.test.js — the "Do you like Color Flood?" prompt: when it may appear,
- * where Yes leads, and the feedback document No sends. */
+/* review.test.js — the store review sheet's rules, and the feedback form's
+ * trip to Firestore. */
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { REVIEW } from '../js/review-config.js';
 import {
-    answered, checkFeedback, copy, deviceInfo, eligible, feedbackWrite, levelReached, newId, openStore,
-    playUrls, readReviewState, sendFeedback, shown, storeLinks,
+    checkFeedback, deviceInfo, eligible, feedbackWrite, levelReached, newId, readReviewState, requestReview, sendFeedback,
 } from '../js/review.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = 1_800_000_000_000;
-/* Configured as if live on both stores, unless a test says otherwise. */
-const cfg = { ...REVIEW, IOS_APP_ID: '1234567890', ANDROID_PUBLISHED: true };
-const ready = { launches: 2, nextAt: 0, done: false };
-const ctx = (o = {}) => ({ levelReached: 5, dailies: 0, platform: 'ios', adJustShown: false, ...o });
+const cfg = REVIEW;
+const never = { lastAskedAt: 0 };
+const ctx = (o = {}) => ({ platform: 'ios', levelReached: 25, lastAdAt: 0, ...o });
 
 afterEach(() => { delete globalThis.window; vi.restoreAllMocks(); });
 
-describe('when it may appear', () => {
-    it('after level 5 is finished, not level 4', () => {
-        expect(eligible(ready, ctx({ levelReached: 4 }), T0, cfg)).toBe(false);
-        expect(eligible(ready, ctx({ levelReached: 5 }), T0, cfg)).toBe(true);
+describe('when the review sheet is asked for', () => {
+    it('once level 25 is finished, not level 24', () => {
+        expect(eligible(never, ctx({ levelReached: 24 }), T0)).toBe(false);
+        expect(eligible(never, ctx({ levelReached: 25 }), T0)).toBe(true);
+        expect(eligible(never, ctx({ levelReached: 300 }), T0)).toBe(true);
     });
-    it('or after the 3rd daily puzzle, for players who never touch the campaign', () => {
-        expect(eligible(ready, ctx({ levelReached: 0, dailies: 2 }), T0, cfg)).toBe(false);
-        expect(eligible(ready, ctx({ levelReached: 0, dailies: 3 }), T0, cfg)).toBe(true);
+    it('never within 90 seconds of an ad', () => {
+        expect(eligible(never, ctx({ lastAdAt: T0 - 89_999 }), T0)).toBe(false);
+        expect(eligible(never, ctx({ lastAdAt: T0 - 90_000 }), T0)).toBe(true);
     });
-    it('never in the first launch', () => {
-        expect(eligible({ ...ready, launches: 1 }, ctx(), T0, cfg)).toBe(false);
+    it('at most once a month', () => {
+        const asked = { lastAskedAt: T0 };
+        expect(eligible(asked, ctx(), T0 + 29 * DAY)).toBe(false);
+        expect(eligible(asked, ctx(), T0 + 30 * DAY)).toBe(true);
     });
-    it('never straight after an ad', () => {
-        expect(eligible(ready, ctx({ adJustShown: true }), T0, cfg)).toBe(false);
-    });
-    it('at most once every 30 days', () => {
-        const after = shown(ready, T0, cfg);
-        expect(eligible(after, ctx(), T0 + 29 * DAY, cfg)).toBe(false);
-        expect(eligible(after, ctx(), T0 + 30 * DAY, cfg)).toBe(true);
-    });
-    it('"Not now" brings it back after 7 days', () => {
-        const later = answered(shown(ready, T0, cfg), 'later', T0, cfg);
-        expect(eligible(later, ctx(), T0 + 6 * DAY, cfg)).toBe(false);
-        expect(eligible(later, ctx(), T0 + 7 * DAY, cfg)).toBe(true);
-    });
-    it('No with the feedback cancelled waits the full 30 days', () => {
-        const no = answered(shown(ready, T0, cfg), 'no', T0, cfg);
-        expect(eligible(no, ctx(), T0 + 29 * DAY, cfg)).toBe(false);
-        expect(eligible(no, ctx(), T0 + 30 * DAY, cfg)).toBe(true);
-    });
-    it('never again after Yes, or after feedback is sent', () => {
-        for (const a of ['yes', 'sent']) {
-            const done = answered(ready, a, T0, cfg);
-            expect(done.done).toBe(true);
-            expect(eligible(done, ctx(), T0 + 400 * DAY, cfg)).toBe(false);
-        }
-    });
-    it('not on iOS until the App Store ID is filled in', () => {
-        expect(eligible(ready, ctx(), T0, { ...cfg, IOS_APP_ID: '' })).toBe(false);
-    });
-    it('not on the web unless a store version is live', () => {
-        const none = { ...cfg, IOS_APP_ID: '', ANDROID_PUBLISHED: false };
-        expect(eligible(ready, ctx({ platform: 'web' }), T0, none)).toBe(false);
-        expect(eligible(ready, ctx({ platform: 'web' }), T0, cfg)).toBe(true);
+    it('on iOS and Android only: the web has no store sheet', () => {
+        expect(eligible(never, ctx({ platform: 'android' }), T0)).toBe(true);
+        expect(eligible(never, ctx({ platform: 'web' }), T0)).toBe(false);
     });
     it('uses the numbers that were asked for', () => {
-        expect([REVIEW.MIN_LEVEL, REVIEW.MIN_DAILIES, REVIEW.MIN_LAUNCHES, REVIEW.COOLDOWN_DAYS, REVIEW.SNOOZE_DAYS, REVIEW.MESSAGE_MAX])
-            .toEqual([5, 3, 2, 30, 7, 1000]);
+        expect([REVIEW.MIN_LEVEL, REVIEW.AD_GAP_SECONDS, REVIEW.COOLDOWN_DAYS, REVIEW.MESSAGE_MAX]).toEqual([25, 90, 30, 1000]);
         expect(REVIEW.DEBUG, 'the debug trigger is off in what ships').toBe(false);
+    });
+    it('asks the native AppReview plugin', async () => {
+        const asked = [];
+        globalThis.window = { Capacitor: { isNativePlatform: () => true, registerPlugin: (n) => ({ requestReview: async () => { asked.push(n); } }) } };
+        await expect(requestReview()).resolves.toBe(true);
+        expect(asked).toEqual(['AppReview']);
+    });
+    it('does nothing on the web, and never throws', async () => {
+        globalThis.window = { Capacitor: { isNativePlatform: () => false } };
+        await expect(requestReview()).resolves.toBe(false);
+        globalThis.window = { Capacitor: { isNativePlatform: () => true, registerPlugin: () => ({ requestReview: async () => { throw new Error('no Play'); } }) } };
+        await expect(requestReview()).resolves.toBe(false);
     });
 });
 
 describe('the saved state', () => {
     it('reads back defensively', () => {
-        expect(readReviewState(undefined)).toEqual({ launches: 0, nextAt: 0, done: false });
-        expect(readReviewState({ launches: 3, nextAt: T0, done: true })).toEqual({ launches: 3, nextAt: T0, done: true });
-        expect(readReviewState({ launches: 'x', nextAt: -1, done: 'yes' })).toEqual({ launches: 0, nextAt: 0, done: false });
+        expect(readReviewState(undefined)).toEqual({ lastAskedAt: 0 });
+        expect(readReviewState({ lastAskedAt: T0 })).toEqual({ lastAskedAt: T0 });
+        expect(readReviewState({ lastAskedAt: 'x' })).toEqual({ lastAskedAt: 0 });
+        /* A save from the build with the custom prompt starts afresh. */
+        expect(readReviewState({ launches: 3, nextAt: T0, done: true })).toEqual({ lastAskedAt: 0 });
     });
     it('level reached is the furthest campaign level in either mode', () => {
-        const run = (n) => ({ best: Array.from({ length: 20 }, (_, i) => (i < n ? 7 : 0)) });
-        expect(levelReached({ flood: run(4), merge: run(9) })).toBe(9);
-        expect(levelReached({ flood: run(0), merge: run(0) })).toBe(0);
+        const run = (n) => ({ best: Array.from({ length: 40 }, (_, i) => (i < n ? 7 : 0)) });
+        expect(levelReached({ flood: run(24), merge: run(9) })).toBe(24);
+        expect(levelReached({ flood: run(0), merge: run(26) })).toBe(26);
     });
 });
 
-describe('where Yes leads', () => {
-    it('iOS: the App Store review page', () => {
-        expect(storeLinks('ios', cfg)).toEqual([{ store: 'ios', url: 'https://apps.apple.com/app/id1234567890?action=write-review' }]);
-    });
-    it('Android: market://, with the https page as the fallback', () => {
-        expect(storeLinks('android', cfg)[0].url).toBe('market://details?id=com.politecarrot.colorflood');
-        expect(playUrls(cfg).web).toBe('https://play.google.com/store/apps/details?id=com.politecarrot.colorflood');
-    });
-    it('the web: both live stores, as https links', () => {
-        expect(storeLinks('web', cfg).map((l) => l.url)).toEqual([
-            'https://apps.apple.com/app/id1234567890?action=write-review',
-            'https://play.google.com/store/apps/details?id=com.politecarrot.colorflood',
-        ]);
-    });
-    it('Android falls back to the https page when nothing opens market://', () => {
-        vi.useFakeTimers();
-        const win = { location: { href: '' }, document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }, setTimeout };
-        openStore('android', cfg, win);
-        expect(win.location.href).toBe('market://details?id=com.politecarrot.colorflood');
-        vi.advanceTimersByTime(1500);
-        expect(win.location.href).toBe('https://play.google.com/store/apps/details?id=com.politecarrot.colorflood');
-        vi.useRealTimers();
-    });
-    it('…and stays put when the Play Store did open', () => {
-        vi.useFakeTimers();
-        let away;
-        const win = { location: { href: '' }, document: { visibilityState: 'visible', addEventListener: (_, f) => { away = f; }, removeEventListener() {} }, setTimeout };
-        openStore('android', cfg, win);
-        win.document.visibilityState = 'hidden';
-        away();
-        vi.advanceTimersByTime(1500);
-        expect(win.location.href).toBe('market://details?id=com.politecarrot.colorflood');
-        vi.useRealTimers();
-    });
-});
-
-describe('the feedback No sends', () => {
+describe('the feedback form (Settings → Send feedback)', () => {
     it('needs a message, and the email is optional but has to look like one', () => {
         expect(checkFeedback('   ', '')).toEqual({ error: 'message' });
         expect(checkFeedback('Too hard', 'not-an-email')).toEqual({ error: 'email' });
@@ -179,11 +128,7 @@ describe('the feedback No sends', () => {
     });
 });
 
-describe('the wording and the rules', () => {
-    it('fills in the game name', () => {
-        expect(copy(REVIEW.COPY.askTitle)).toBe('Do you like Color Flood?');
-    });
-    it('the rules allow creating feedback and nothing else', () => {
+describe('the Firestore rules', () => {    it('the rules allow creating feedback and nothing else', () => {
         const rules = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
         expect(rules).toMatch(/match \/feedback\/\{id\} \{\s*allow create: if isValidFeedback\(request\.resource\.data\);\s*allow read, update, delete: if false;/);
         expect(rules).toContain('isString(d.message, 1, 1000)');

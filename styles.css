@@ -1128,18 +1128,11 @@ input:focus-visible {
 .modal__note { margin: 14px 0 0; min-height: 0; font-size: 14px; color: var(--ink-soft); }
 .modal__note:empty { margin: 0; }
 
-/* ───────── "Do you like Color Flood?" and its feedback form ─────────
-   Built from the game's own parts: the home screen's three bobbing squares,
-   the modal, the buttons. The fields wear the same ink outline and paper as
-   the settings cards. 16px text in the fields is not a style choice: iOS
-   zooms the whole page into any field with smaller text, and does not zoom
-   back out. */
-.review__mark { margin-bottom: 12px; }
-.review__later { display: block; margin: 12px auto 0; padding: 6px 12px; font-size: 14px; }
-.review__stores { display: grid; gap: 10px; margin-top: 18px; }
-.review__stores a { text-decoration: none; }
-.review__stores a[hidden] { display: none; }
-#overlay-review .modal { max-width: 360px; }
+/* ───────── the feedback form (Settings → Send feedback) ─────────
+   Built from the game's own parts: the modal and the buttons, and fields in
+   the same ink outline and paper as the settings cards. 16px text in the
+   fields is not a style choice: iOS zooms the whole page into any field with
+   smaller text, and does not zoom back out. */
 #overlay-feedback .modal { max-width: 440px; text-align: left; }
 #overlay-feedback h2, #overlay-feedback #feedback-line { text-align: center; }
 .field { display: block; margin-top: 16px; }

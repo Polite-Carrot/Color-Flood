@@ -173,7 +173,7 @@ describe('through the shared package', () => {
         });
         Object.assign(Ads, {
             gate: new Gate(T0), client: null, started: false, showing: false, preparing: null,
-            personalised: false, settle: (yes) => Ads.setPersonalised(yes),
+            personalised: false, settle: (yes) => Ads.setPersonalised(yes), lastShownAt: 0,
         });
     });
     afterEach(() => {
@@ -207,6 +207,8 @@ describe('through the shared package', () => {
         await expect(Ads.maybeShow()).resolves.toBe(true);
         expect(calls).toContain('show');
         expect(Ads.gate.levels).toBe(0);
+        /* The review sheet keeps its distance from this. */
+        expect(Ads.lastShownAt).toBe(T0 + MIN_MS);
     });
     it('shows nothing before the cadence is met', async () => {
         await started();

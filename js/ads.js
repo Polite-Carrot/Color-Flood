@@ -84,6 +84,9 @@ export const Ads = {
     started: false,
     showing: false,
     preparing: null,
+    /* When an interstitial was last seen (closed), in ms; 0 for never this
+       session. The review prompt keeps its distance from it. */
+    lastShownAt: 0,
     /* The app's saved answer. Effective personalisation is this AND iOS
        tracking allowed — the package enforces the second half. */
     personalised: false,
@@ -147,8 +150,10 @@ export const Ads = {
         try {
             const shown = client.showInterstitial().then((r) => r.shown === true, () => false);
             /* Seen, so it counts — even one that closes after the backstop let go. */
-            void shown.then((yes) => { if (yes)
-                this.gate.shown(Date.now()); });
+            void shown.then((yes) => { if (yes) {
+                this.gate.shown(Date.now());
+                this.lastShownAt = Date.now();
+            } });
             return await Promise.race([shown, after(CLOSE_TIMEOUT_MS, true)]);
         }
         finally {

@@ -1,8 +1,14 @@
-/* review.js — the "Do you like Color Flood?" prompt: when it may appear,
- * where Yes leads, and how No's feedback reaches Firestore.
+/* review.js — the store review sheet (when it may be asked for) and the
+ * feedback form's trip to Firestore.
  *
- * No DOM here: app.js draws the dialogs and calls in. Every number and every
- * sentence lives in review-config.js.
+ * No DOM here: app.js draws the feedback form and calls in. Every number and
+ * every sentence lives in review-config.js.
+ *
+ * The review sheet is Apple's and Google's own, through
+ * @capawesome/capacitor-app-review. The game only decides when to ASK; the
+ * system decides whether it actually shows (Apple at most 3 times a year,
+ * Google by its own quota) and never says which, so the game cannot know
+ * whether the player rated — and by both stores' rules must not ask first.
  *
  * Feedback is written with Firestore's REST API — one HTTPS request, no
  * Firebase SDK — because js/ is plain ES modules with no bundler, and the
@@ -12,16 +18,14 @@
  * firestore.rules allows exactly this document to be created and nothing else. */
 import { REVIEW } from "./review-config.js";
 const DAY = 24 * 60 * 60 * 1000;
-/* ------------------------------------------------------------------ state */
-/* Kept in the save as saved.review. A setting, not progress: Reset progress
-   leaves it alone, so nobody is asked again just for starting over.
-     launches  times the game has been opened (first launch = 1)
-     nextAt    the earliest time it may appear again (ms), 0 = no limit yet
-     done      true after Yes or after feedback was sent: never again */
+/* ------------------------------------------------------------------ the review sheet */
+/* Kept in the save as saved.review: when the sheet was last asked for (ms).
+   A setting, not progress: Reset progress leaves it alone, so nobody is asked
+   again just for starting over. */
 export function readReviewState(got) {
     const from = (got && typeof got === 'object' ? got : {});
-    const num = (v) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
-    return { launches: num(from.launches), nextAt: num(from.nextAt), done: from.done === true };
+    const at = Number(from.lastAskedAt);
+    return { lastAskedAt: Number.isFinite(at) && at > 0 ? Math.floor(at) : 0 };
 }
 /* The highest campaign level finished in either mode. */
 export function levelReached(progress) {
@@ -37,82 +41,33 @@ export function levelReached(progress) {
     }
     return top;
 }
-/* Whether the prompt may appear now. Pure.
+/* Whether to ask for the review sheet now. Pure.
      state   readReviewState()
-     ctx     { levelReached, dailies, platform, adJustShown }
+     ctx     { platform, levelReached, lastAdAt }   lastAdAt: ms, 0 = none
      now     ms */
 export function eligible(state, ctx, now, cfg = REVIEW) {
-    if (state.done)
+    if (ctx.platform !== 'ios' && ctx.platform !== 'android')
         return false;
-    if (state.launches < cfg.MIN_LAUNCHES)
+    if (ctx.levelReached < cfg.MIN_LEVEL)
         return false;
-    if (ctx.adJustShown)
+    if (ctx.lastAdAt && now - ctx.lastAdAt < cfg.AD_GAP_SECONDS * 1000)
         return false;
-    if (!(ctx.levelReached >= cfg.MIN_LEVEL || ctx.dailies >= cfg.MIN_DAILIES))
+    if (state.lastAskedAt && now - state.lastAskedAt < cfg.COOLDOWN_DAYS * DAY)
         return false;
-    if (state.nextAt && now < state.nextAt)
+    return true;
+}
+/* Ask the system for its review sheet. Resolves once the request is made,
+   not when (or whether) the sheet is answered: neither store says. */
+export async function requestReview() {
+    const cap = typeof window === 'undefined' ? null : window.Capacitor;
+    if (!cap?.isNativePlatform?.() || !cap.registerPlugin)
         return false;
-    return storeLinks(ctx.platform, cfg).length > 0;
-}
-/* What answering does to the state. 'yes' and 'sent' end it for good;
-   'later' (Not now, or closing it) brings it back after SNOOZE_DAYS; 'no'
-   (feedback cancelled) after COOLDOWN_DAYS. */
-export function answered(state, answer, now, cfg = REVIEW) {
-    if (answer === 'yes' || answer === 'sent')
-        return { ...state, done: true };
-    const days = answer === 'later' ? cfg.SNOOZE_DAYS : cfg.COOLDOWN_DAYS;
-    return { ...state, nextAt: now + days * DAY };
-}
-/* Shown at all is the 30-day mark, whatever the answer turns out to be — so
-   an app closed with the dialog open still waits its month. */
-export function shown(state, now, cfg = REVIEW) {
-    return { ...state, nextAt: now + cfg.COOLDOWN_DAYS * DAY };
-}
-/* ------------------------------------------------------------------ stores */
-export function iosUrl(cfg = REVIEW) {
-    return cfg.IOS_APP_ID ? 'https://apps.apple.com/app/id' + cfg.IOS_APP_ID + '?action=write-review' : '';
-}
-export function playUrls(cfg = REVIEW) {
-    return {
-        market: 'market://details?id=' + cfg.ANDROID_PACKAGE,
-        web: 'https://play.google.com/store/apps/details?id=' + cfg.ANDROID_PACKAGE,
-    };
-}
-/* The store pages Yes can lead to on this platform. A phone only ever offers
-   its own store; the web build offers whichever are live. */
-export function storeLinks(platform, cfg = REVIEW) {
-    if (platform === 'ios')
-        return cfg.IOS_APP_ID ? [{ store: 'ios', url: iosUrl(cfg) }] : [];
-    if (platform === 'android')
-        return [{ store: 'android', url: playUrls(cfg).market }];
-    const out = [];
-    if (cfg.IOS_APP_ID)
-        out.push({ store: 'ios', url: iosUrl(cfg) });
-    if (cfg.ANDROID_PUBLISHED)
-        out.push({ store: 'android', url: playUrls(cfg).web });
-    return out;
-}
-/* Open the review page. Capacitor hands any navigation outside the app to the
-   system, so on a phone this opens the App Store or the Play Store app.
-   market:// needs the Play Store app; if the page is still on screen a moment
-   later, nothing caught it, and the https page is opened instead. */
-export function openStore(platform, cfg = REVIEW, win = window) {
-    if (platform === 'ios') {
-        win.location.href = iosUrl(cfg);
-        return;
+    try {
+        await cap.registerPlugin('AppReview').requestReview();
+        return true;
     }
-    if (platform === 'android') {
-        const { market, web } = playUrls(cfg);
-        let left = false;
-        const away = () => { if (win.document.visibilityState === 'hidden')
-            left = true; };
-        win.document.addEventListener('visibilitychange', away);
-        win.location.href = market;
-        win.setTimeout(() => {
-            win.document.removeEventListener('visibilitychange', away);
-            if (!left)
-                win.location.href = web;
-        }, 1500);
+    catch {
+        return false;
     }
 }
 /* ------------------------------------------------------------------ feedback */
@@ -216,7 +171,7 @@ export async function sendFeedback(fb, cfg = REVIEW) {
     const headers = { 'Content-Type': 'application/json' };
     /* Harmless if the key has no app restriction; needed if it has one. */
     if (platform === 'ios')
-        headers['X-Ios-Bundle-Identifier'] = 'com.politecarrot.colorflood';
+        headers['X-Ios-Bundle-Identifier'] = cfg.IOS_BUNDLE_ID;
     if (platform === 'android')
         headers['X-Android-Package'] = cfg.ANDROID_PACKAGE;
     try {
@@ -231,8 +186,4 @@ export async function sendFeedback(fb, cfg = REVIEW) {
     catch {
         return false;
     }
-}
-/* Fill the wording's {game}. */
-export function copy(text, cfg = REVIEW) {
-    return String(text).replace(/\{game\}/g, cfg.GAME_NAME);
 }

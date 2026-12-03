@@ -21,7 +21,7 @@ import { persist, readLocal, restore } from "./store.js";
 import { Reminders, hourLabel, readReminder } from "./reminders.js";
 import { Purchases } from "./purchases.js";
 import { REVIEW } from "./review-config.js";
-import { answered, checkFeedback, copy, deviceInfo, eligible, levelReached, openStore, readReviewState, sendFeedback, shown as reviewShown, storeLinks } from "./review.js";
+import { checkFeedback, deviceInfo, eligible, levelReached, readReviewState, requestReview, sendFeedback } from "./review.js";
 /* ------------------------------------------------------------------ scaffolding */
 const $ = (id) => {
     const el = document.getElementById(id);
@@ -47,9 +47,8 @@ const DEFAULTS = {
     /* The daily reminder's on/off, hour, and whether it has been offered. A
        setting, not progress: Reset progress leaves it alone. */
     reminder: readReminder(null),
-    /* The "Do you like Color Flood?" prompt: launches, when it may next
-       appear, and whether it is finished with (review.js). A setting, like the
-       reminder: Reset progress leaves it alone. */
+    /* When the store review sheet was last asked for (review.js). A setting,
+       like the reminder: Reset progress leaves it alone. */
     review: readReviewState(null),
     /* Random boards won. The campaigns and the calendar already record
        themselves; this is the one kind of finished puzzle nothing else counts,
@@ -867,14 +866,14 @@ function wire() {
        allowed to appear: the card is closed, the ad is offered the seam, and
        whatever comes next happens after it. Nothing here interrupts a board
        being played, and the awaits are no-ops on the web build. */
-    /* After the ad seam and before the next board: the review prompt, which
-       the next board then waits for, so it never sits on top of one. Not at a
-       seam where an ad has just played. When it appears, the reminder offer
-       waits for another seam rather than stack a second dialog on it. */
+    /* After the ad seam: the store's own review sheet, when the rules allow
+       (review-config.js) — never at a seam where an ad has just played. When
+       it is asked for, the reminder offer waits for another seam rather than
+       stack a second dialog on it. */
     $('win-again').addEventListener('click', async () => {
         closeOverlay('overlay-win');
         const was = session?.kind;
-        const asked = await maybeAskReview(await Ads.maybeShow());
+        const asked = !(await Ads.maybeShow()) && askForReview();
         dealRandom($('again'));
         if (!asked)
             void maybeOfferReminder(was);
@@ -882,7 +881,7 @@ function wire() {
     $('win-next').addEventListener('click', async () => {
         closeOverlay('overlay-win');
         const at = session?.campaign;
-        const asked = await maybeAskReview(await Ads.maybeShow());
+        const asked = !(await Ads.maybeShow()) && askForReview();
         if (at)
             playCampaign(at.mode, at.n + 1, $('win-next'));
         if (!asked)
@@ -890,7 +889,7 @@ function wire() {
     });
     $('win-retry').addEventListener('click', async () => {
         closeOverlay('overlay-win');
-        const asked = await maybeAskReview(await Ads.maybeShow());
+        const asked = !(await Ads.maybeShow()) && askForReview();
         if (!session)
             return;
         restart(session.game);
@@ -905,7 +904,7 @@ function wire() {
     $('win-home').addEventListener('click', async () => {
         closeOverlay('overlay-win');
         const was = session;
-        const asked = await maybeAskReview(await Ads.maybeShow());
+        const asked = !(await Ads.maybeShow()) && askForReview();
         if (was?.kind === 'daily') {
             paintDailyScreen();
             show('screen-daily');
@@ -915,7 +914,7 @@ function wire() {
         if (!asked)
             void maybeOfferReminder(was?.kind);
     });
-    wireReview();
+    wireFeedback();
     /* The offer. Permission is asked here, after "Remind me", and nowhere
        before it. */
     $('reminder-yes').addEventListener('click', async () => {
@@ -1058,7 +1057,7 @@ function wire() {
     window.addEventListener('keydown', (e) => {
         if (!$('overlay-win').hidden || !$('overlay-howto').hidden || !$('overlay-settings').hidden
             || !$('overlay-privacy').hidden || !$('overlay-reminder').hidden
-            || !$('overlay-review').hidden || !$('overlay-feedback').hidden) {
+            || !$('overlay-feedback').hidden) {
             if (e.key === 'Escape')
                 goBack();
             return;
@@ -1211,13 +1210,9 @@ function leaveBoard() {
    has no back handling of its own, so the Activity's default applies and back
    quits from any screen, mid-puzzle included. */
 function goBack() {
-    /* Back on the review prompt is "Not now"; on the feedback form, Cancel. */
+    /* Back on the feedback form is Cancel, back to Settings under it. */
     if (!$('overlay-feedback').hidden) {
-        closeFeedback(false);
-        return true;
-    }
-    if (!$('overlay-review').hidden) {
-        finishReview('later');
+        closeFeedback();
         return true;
     }
     /* The privacy sheet is deliberately not in this list. Dismissing it with
@@ -1434,90 +1429,29 @@ async function restorePurchases() {
         ? 'Restored. Ads are gone for good.'
         : 'No Remove Ads purchase found for this ' + (ios ? 'Apple ID.' : 'Google account.'));
 }
-/* ------------------------------------------------------------------ "do you like it?" */
-/* The review prompt and its feedback form. When it may appear, and what each
-   answer does to that, is review.js; every number and every word is
-   review-config.js. This is only the screens.
-
-   The flow is one promise: maybeAskReview() resolves when the player is
-   finished with it — rated, sent feedback, cancelled or put it off — and the
-   win card's button waits for that before dealing the next board. */
-const reviewPlatform = () => (window.Capacitor?.isNativePlatform?.() ? window.Capacitor.getPlatform() : 'web');
-let reviewEnd = null;
-let reviewForced = false;
-let feedbackSent = false;
-async function maybeAskReview(adJustShown, force = false) {
-    if (reviewEnd)
-        return false;
+/* ------------------------------------------------------------------ review and feedback */
+/* The store's own review sheet. Asked for at the seam after a win card once
+   the rules in review-config.js allow: campaign level 25 finished, no ad in
+   the last 90 seconds, not asked in the last 30 days. Fire and forget: the
+   system decides whether the sheet shows and never says, so the next board
+   does not wait on it. Returns whether it was asked for. */
+const platformName = () => (window.Capacitor?.isNativePlatform?.() ? window.Capacitor.getPlatform() : 'web');
+function askForReview(force = false) {
+    const now = Date.now();
     if (!force) {
-        const ctx = { levelReached: levelReached(saved.progress), dailies: saved.days.length, platform: reviewPlatform(), adJustShown };
-        if (!eligible(saved.review, ctx, Date.now()))
+        const ctx = { platform: platformName(), levelReached: levelReached(saved.progress), lastAdAt: Ads.lastShownAt };
+        if (!eligible(saved.review, ctx, now))
             return false;
-        for (const id of ['overlay-win', 'overlay-settings', 'overlay-privacy', 'overlay-howto', 'overlay-reminder']) {
-            if (!$(id).hidden)
-                return false;
-        }
-        /* Seen counts as asked, whatever happens next: an app closed with the
-           dialog open still waits its month. */
-        saved.review = reviewShown(saved.review, Date.now());
+        saved.review = { ...saved.review, lastAskedAt: now };
         save();
     }
-    reviewForced = force;
-    $('review-ask').hidden = false;
-    $('review-stores').hidden = true;
-    openOverlay('overlay-review');
-    $('review-yes').focus();
-    Track.event('review_prompt', { forced: force });
-    return new Promise((resolve) => { reviewEnd = () => resolve(true); });
+    void requestReview();
+    Track.event('review_request', { level: levelReached(saved.progress), forced: force });
+    return true;
 }
-function recordReview(answer) {
-    if (!reviewForced) {
-        saved.review = answered(saved.review, answer, Date.now());
-        save();
-    }
-}
-function endReview() {
-    const end = reviewEnd;
-    reviewEnd = null;
-    if (end)
-        end();
-}
-/* "Not now", Escape, or the back button: ask again after SNOOZE_DAYS. */
-function finishReview(answer) {
-    closeOverlay('overlay-review');
-    recordReview(answer);
-    Track.event('review_answer', { answer });
-    endReview();
-}
-function reviewYes() {
-    const platform = reviewPlatform();
-    const links = storeLinks(platform);
-    recordReview('yes');
-    Track.event('review_answer', { answer: 'yes' });
-    if (platform === 'web') {
-        /* The web cannot know which store the player uses, so it shows the
-           live ones and lets them choose. */
-        const ios = links.find((l) => l.store === 'ios');
-        const play = links.find((l) => l.store === 'android');
-        $('review-appstore').hidden = !ios;
-        $('review-play').hidden = !play;
-        if (ios)
-            $('review-appstore').href = ios.url;
-        if (play)
-            $('review-play').href = play.url;
-        $('review-ask').hidden = true;
-        $('review-stores').hidden = false;
-        $('review-stores-close').focus();
-        return;
-    }
-    closeOverlay('overlay-review');
-    if (links.length)
-        openStore(platform);
-    endReview();
-}
+/* Settings → Send feedback. It opens over Settings, and closing it goes back
+   there. */
 function openFeedback() {
-    closeOverlay('overlay-review');
-    feedbackSent = false;
     $('feedback-form').hidden = false;
     $('feedback-thanks').hidden = true;
     $('feedback-error').textContent = '';
@@ -1526,16 +1460,10 @@ function openFeedback() {
     paintFeedbackCount();
     openOverlay('overlay-feedback');
     $('feedback-message').focus();
+    Track.event('feedback_open');
 }
-/* Cancel or back: the answer was No, so it waits COOLDOWN_DAYS. After a
-   successful send the state is already final. */
-function closeFeedback(sent) {
+function closeFeedback() {
     closeOverlay('overlay-feedback');
-    if (!sent && !feedbackSent) {
-        recordReview('no');
-        Track.event('review_answer', { answer: 'no' });
-    }
-    endReview();
 }
 function paintFeedbackCount() {
     $('feedback-count').textContent = $('feedback-message').value.length + ' / ' + REVIEW.MESSAGE_MAX;
@@ -1551,7 +1479,7 @@ async function submitFeedback() {
     btn.disabled = true;
     btn.textContent = REVIEW.COPY.sending;
     $('feedback-error').textContent = '';
-    const platform = reviewPlatform();
+    const platform = platformName();
     const info = await deviceInfo(platform);
     const ok = await sendFeedback({ ...info, platform, message: checked.message, email: checked.email, levelReached: levelReached(saved.progress) });
     btn.disabled = false;
@@ -1561,28 +1489,18 @@ async function submitFeedback() {
         $('feedback-error').textContent = REVIEW.COPY.failed;
         return;
     }
-    feedbackSent = true;
-    recordReview('sent');
-    Track.event('review_answer', { answer: 'feedback' });
+    Track.event('feedback_sent');
     $('feedback-message').value = '';
     $('feedback-email').value = '';
     $('feedback-form').hidden = true;
     $('feedback-thanks').hidden = false;
     $('feedback-close').focus();
 }
-function wireReview() {
+function wireFeedback() {
     const c = REVIEW.COPY;
-    const set = (id, text) => { $(id).textContent = copy(text); };
-    set('review-title', c.askTitle);
-    set('review-line', c.askLine);
-    set('review-yes', c.yes);
-    set('review-no', c.no);
-    set('review-later', c.later);
-    set('review-stores-title', c.webStoresTitle);
-    set('review-stores-line', c.webStoresLine);
-    set('review-appstore', c.appStore);
-    set('review-play', c.googlePlay);
-    set('review-stores-close', c.close);
+    const set = (id, text) => { $(id).textContent = text; };
+    set('set-feedback-label', c.settingsRow);
+    set('set-feedback', c.settingsButton);
     set('feedback-title', c.feedbackTitle);
     set('feedback-line', c.feedbackLine);
     set('feedback-message-label', c.messageLabel);
@@ -1594,32 +1512,16 @@ function wireReview() {
     $('feedback-message').placeholder = c.messagePlaceholder;
     $('feedback-message').maxLength = REVIEW.MESSAGE_MAX;
     $('feedback-email').placeholder = c.emailPlaceholder;
-    $('review-yes').addEventListener('click', reviewYes);
-    $('review-no').addEventListener('click', openFeedback);
-    $('review-later').addEventListener('click', () => finishReview('later'));
-    $('review-stores-close').addEventListener('click', () => {
-        closeOverlay('overlay-review');
-        endReview();
-    });
-    for (const id of ['review-appstore', 'review-play']) {
-        $(id).addEventListener('click', () => {
-            closeOverlay('overlay-review');
-            endReview();
-        });
-    }
+    $('set-feedback').addEventListener('click', openFeedback);
     $('feedback-message').addEventListener('input', paintFeedbackCount);
     $('feedback-form').addEventListener('submit', (e) => {
         e.preventDefault();
         void submitFeedback();
     });
-    $('feedback-cancel').addEventListener('click', () => closeFeedback(false));
-    $('feedback-close').addEventListener('click', () => closeFeedback(true));
-    /* Testing. ?review=force in the address shows it shortly after loading;
-       with REVIEW.DEBUG on, five taps on the Settings title show it in the app.
-       A forced prompt records nothing. */
-    if (new URLSearchParams(window.location.search).get('review') === 'force') {
-        setTimeout(() => void maybeAskReview(false, true), 900);
-    }
+    $('feedback-cancel').addEventListener('click', closeFeedback);
+    $('feedback-close').addEventListener('click', closeFeedback);
+    /* Testing: with REVIEW.DEBUG on, five taps on the Settings title ask for
+       the review sheet at once, ignoring the rules and recording nothing. */
     if (REVIEW.DEBUG) {
         let taps = [];
         $('settings-title').addEventListener('click', () => {
@@ -1629,9 +1531,9 @@ function wireReview() {
                 return;
             taps = [];
             closeOverlay('overlay-settings');
-            void maybeAskReview(false, true);
+            askForReview(true);
         });
-        window.colorFloodReview = () => maybeAskReview(false, true);
+        window.colorFloodReview = () => askForReview(true);
     }
 }
 /* ------------------------------------------------------------------ the daily reminder */
@@ -1755,9 +1657,6 @@ async function maybeOfferReminder(kind) {
    few milliseconds, and never longer than RESTORE_TIMEOUT_MS. */
 async function boot() {
     Object.assign(saved, parse(await restore()));
-    /* One more launch, for the review prompt's "never in the first one". */
-    saved.review = { ...saved.review, launches: saved.review.launches + 1 };
-    save();
     Sound.on = saved.sound;
     Haptics.on = saved.buzz;
     /* The reminder keeps its choice in the save, under saved.reminder, and

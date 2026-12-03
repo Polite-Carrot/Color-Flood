@@ -15,6 +15,7 @@ dependencies {
     implementation project(':capacitor-haptics')
     implementation project(':capacitor-local-notifications')
     implementation project(':capacitor-preferences')
+    implementation project(':capawesome-capacitor-app-review')
     implementation project(':capgo-native-purchases')
     implementation project(':politecarrot-capacitor-unity-ads')
 

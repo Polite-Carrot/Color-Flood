@@ -291,6 +291,10 @@
         <button id="set-restore" class="btn" type="button">Restore</button>
       </div>
       <div class="settings-row">
+        <span id="set-feedback-label">Send feedback</span>
+        <button id="set-feedback" class="btn" type="button">Write&hellip;</button>
+      </div>
+      <div class="settings-row">
         <span>Privacy choices</span>
         <button id="set-privacy" class="btn" type="button">Open&hellip;</button>
       </div>
@@ -323,37 +327,8 @@
   </div>
 </div>
 
-<!-- "Do you like Color Flood?" — at most once a month, at the seam after a
-     win. Its words come from js/review-config.js and are filled in by app.js. -->
-<div id="overlay-review" class="overlay" hidden>
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="review-title">
-    <div id="review-ask">
-      <div class="masthead__mark review__mark" aria-hidden="true">
-        <span style="--c:#f5423c"></span><span style="--c:#3b7bf7"></span><span style="--c:#ffd028"></span>
-      </div>
-      <h2 id="review-title"></h2>
-      <p id="review-line" class="modal__line"></p>
-      <div class="modal__actions">
-        <button id="review-yes" class="btn btn--primary" type="button"></button>
-        <button id="review-no" class="btn" type="button"></button>
-      </div>
-      <button id="review-later" class="btn btn--quiet review__later" type="button"></button>
-    </div>
-    <!-- The web build only: after Yes, the store pages that are live. -->
-    <div id="review-stores" hidden>
-      <h2 id="review-stores-title"></h2>
-      <p id="review-stores-line" class="modal__line"></p>
-      <div class="review__stores">
-        <a id="review-appstore" class="btn btn--primary" target="_blank" rel="noopener" hidden></a>
-        <a id="review-play" class="btn btn--primary" target="_blank" rel="noopener" hidden></a>
-      </div>
-      <div class="modal__actions">
-        <button id="review-stores-close" class="btn" type="button"></button>
-      </div>
-    </div>
-  </div>
-</div>
-
+<!-- The feedback form, opened from Settings → Send feedback. Its words come
+     from js/review-config.js and are filled in by app.js. -->
 <div id="overlay-feedback" class="overlay" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="feedback-title">
     <form id="feedback-form" novalidate>
