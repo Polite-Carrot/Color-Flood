@@ -21,7 +21,7 @@ import { persist, readLocal, restore } from "./store.js";
 import { Reminders, hourLabel, readReminder } from "./reminders.js";
 import { Purchases } from "./purchases.js";
 import { REVIEW } from "./review-config.js";
-import { Review, checkFeedback, deviceInfo, levelReached, readReviewState, sendFeedback } from "./review.js";
+import { checkFeedback, deviceInfo, levelReached, mayAskReview, requestStoreReview, sendFeedback } from "./review.js";
 /* ------------------------------------------------------------------ scaffolding */
 const $ = (id) => {
     const el = document.getElementById(id);
@@ -35,13 +35,6 @@ function show(screen) {
     $(screen).classList.add('is-active');
     if (screen === 'screen-home')
         paintHome();
-    /* The store's review pop-up (review.js): a level starting means the
-       moment after the last finished game has passed; any other screen may be
-       the calm one it is waiting for. */
-    if (screen === 'screen-game')
-        Review.noteLevelStart();
-    else
-        Review.atCalm();
 }
 function openOverlay(id) { $(id).hidden = false; }
 function closeOverlay(id) { $(id).hidden = true; }
@@ -54,10 +47,9 @@ const DEFAULTS = {
     /* The daily reminder's on/off, hour, and whether it has been offered. A
        setting, not progress: Reset progress leaves it alone. */
     reminder: readReminder(null),
-    /* The store review pop-up's launch count, games finished and when it last
-       asked (review.js). A setting, like the reminder: Reset progress leaves
-       it alone. */
-    review: readReviewState(null),
+    /* "Enjoying the game?" has been asked on this install. A setting, not
+       progress: Reset progress never asks a second time. */
+    reviewAsked: false,
     /* Random boards won. The campaigns and the calendar already record
        themselves; this is the one kind of finished puzzle nothing else counts,
        and the reminder offer after ten finished puzzles needs all of them. */
@@ -112,7 +104,7 @@ function parse(raw) {
             ads: typeof got.ads === 'boolean' ? got.ads : null,
             stats: typeof got.stats === 'boolean' ? got.stats : null,
             reminder: readReminder(got.reminder),
-            review: readReviewState(got.review),
+            reviewAsked: got.reviewAsked === true,
             randomWins: Number.isInteger(got.randomWins) && got.randomWins > 0 ? got.randomWins : 0,
         };
     }
@@ -498,8 +490,6 @@ function finish() {
         home.textContent = 'Menu';
     }
     Track.event('puzzle_done', { ...where(), moves: used, over_par: used - game.level.par });
-    /* Every finished game counts towards the review pop-up, replays too. */
-    Review.noteGameFinished(puzzlesFinished());
     Sound.win();
     Haptics.win();
     /* One finished board towards the ad cadence. Counted here, at the win
@@ -894,8 +884,6 @@ function wire() {
             restart(session.game);
             session.hintsLeft = HINTS;
             session.hinted = -1;
-            /* Straight into another go: the review pop-up waits for a later game. */
-            Review.noteLevelStart();
             Track.event('puzzle_start', where());
             paint();
             say('');
@@ -1055,7 +1043,7 @@ function wire() {
     window.addEventListener('keydown', (e) => {
         if (!$('overlay-win').hidden || !$('overlay-howto').hidden || !$('overlay-settings').hidden
             || !$('overlay-privacy').hidden || !$('overlay-reminder').hidden
-            || !$('overlay-feedback').hidden) {
+            || !$('overlay-feedback').hidden || !$('overlay-review-ask').hidden) {
             if (e.key === 'Escape')
                 goBack();
             return;
@@ -1216,7 +1204,7 @@ function goBack() {
     /* The privacy sheet is deliberately not in this list. Dismissing it with
        neither answer recorded means asking again next launch, which teaches
        people to dismiss it faster. */
-    for (const id of ['overlay-reminder', 'overlay-win', 'overlay-howto', 'overlay-settings']) {
+    for (const id of ['overlay-review-ask', 'overlay-reminder', 'overlay-win', 'overlay-howto', 'overlay-settings']) {
         if (!$(id).hidden) {
             closeOverlay(id);
             return true;
@@ -1431,25 +1419,18 @@ async function restorePurchases() {
 const platformName = () => (window.Capacitor?.isNativePlatform?.() ? window.Capacitor.getPlatform() : 'web');
 /* Every way forward from the win card (Next level, New puzzle, Play again,
    Menu / Calendar) comes through here: the interstitial if one is due, then
-   where the button goes, then the reminder offer. The store's review pop-up
-   (review.js) is held until all of that is settled, and is dropped for this
-   game if the ad or the reminder offer came up: never straight after another
-   card. Only then, if the button led to a calm screen, may it ask. */
+   where the button goes, then the reminder offer, then "Enjoying the game?". */
 let leaving = false;
 async function leaveWin(go, kind) {
     if (leaving)
         return;
     leaving = true;
-    Review.hold(true);
     try {
         closeOverlay('overlay-win');
-        let adShown = false;
         try {
-            adShown = await Ads.maybeShow();
+            await Ads.maybeShow();
         }
         catch { /* no ad */ }
-        if (adShown)
-            Review.noteOtherCard();
         go();
         try {
             await maybeOfferReminder(kind);
@@ -1458,24 +1439,37 @@ async function leaveWin(go, kind) {
     }
     finally {
         leaving = false;
-        Review.hold(false);
-        Review.atCalm();
+        setTimeout(maybeAskReview, REVIEW.review.delayMs);
     }
 }
-/* Where the store's review pop-up may appear: the menu and the lists, with
-   nothing open over them. Not the board, not the win card, not under any
-   dialog, not while an ad is up or the app is in the background. */
-const CALM_SCREENS = ['screen-home', 'screen-levels', 'screen-random', 'screen-daily'];
-function isCalm() {
-    if (document.visibilityState === 'hidden' || Ads.showing)
-        return false;
-    if (document.querySelector('.overlay:not([hidden])'))
-        return false;
-    return CALM_SCREENS.some((id) => $(id).classList.contains('is-active'));
+/* Once per install, after the 7th daily, on a phone, never mid-level and
+   never over another card. */
+function maybeAskReview() {
+    if (!mayAskReview({ platform: platformName(), asked: saved.reviewAsked, dailies: saved.days.length }))
+        return;
+    if ($('screen-game').classList.contains('is-active') || document.querySelector('.overlay:not([hidden])'))
+        return;
+    saved.reviewAsked = true;
+    save();
+    openOverlay('overlay-review-ask');
+    $('review-yes').focus();
+    Track.event('review_ask', { played: saved.days.length });
 }
-/* Settings → Send feedback. It opens over Settings, and closing it goes back
-   there. */
-function openFeedback() {
+function answerReview(enjoying) {
+    closeOverlay('overlay-review-ask');
+    Track.event('review_answer', { enjoying });
+    if (enjoying)
+        void requestStoreReview();
+    else
+        openFeedback(true);
+}
+/* Settings → Send feedback, or "Not really" from the review question, which
+   gets its own words. */
+function openFeedback(fromReview = false) {
+    const c = REVIEW.COPY;
+    $('feedback-title').textContent = fromReview ? c.betterTitle : c.feedbackTitle;
+    $('feedback-line').textContent = fromReview ? c.betterLine : c.feedbackLine;
+    $('feedback-message').placeholder = fromReview ? c.betterPlaceholder : c.messagePlaceholder;
     $('feedback-form').hidden = false;
     $('feedback-thanks').hidden = true;
     $('feedback-error').textContent = '';
@@ -1536,7 +1530,13 @@ function wireFeedback() {
     $('feedback-message').placeholder = c.messagePlaceholder;
     $('feedback-message').maxLength = REVIEW.MESSAGE_MAX;
     $('feedback-email').placeholder = c.emailPlaceholder;
-    $('set-feedback').addEventListener('click', openFeedback);
+    $('set-feedback').addEventListener('click', () => openFeedback());
+    set('review-ask-title', c.askTitle);
+    set('review-ask-line', c.askLine);
+    set('review-yes', c.askYes);
+    set('review-no', c.askNo);
+    $('review-yes').addEventListener('click', () => answerReview(true));
+    $('review-no').addEventListener('click', () => answerReview(false));
     $('feedback-message').addEventListener('input', paintFeedbackCount);
     $('feedback-form').addEventListener('submit', (e) => {
         e.preventDefault();
@@ -1655,8 +1655,6 @@ async function maybeOfferReminder(kind) {
     lead.textContent = daily ? ''
         : puzzlesFinished() + ' puzzles solved, nice work! There is also a new Daily Puzzle every day.';
     $('reminder-time').textContent = hourLabel(saved.reminder.hour);
-    /* Another card after this game: the review pop-up waits for the next. */
-    Review.noteOtherCard();
     openOverlay('overlay-reminder');
     $('reminder-yes').focus();
     Track.event('reminder_offer', { from: daily ? 'daily' : 'levels' });
@@ -1678,19 +1676,6 @@ async function boot() {
         solved: () => new Set(saved.days),
     });
     wire();
-    /* The store review pop-up keeps its counts in the save, under
-       saved.review. Counted once per launch, here. */
-    Review.use({
-        read: () => saved.review,
-        write: (r) => { saved.review = r; save(); },
-        isCalm,
-        lastAdAt: () => Ads.lastShownAt,
-        track: (name, params) => Track.event(name, params),
-    });
-    Review.noteLaunch();
-    /* For Safari Web Inspector / chrome://inspect: Review.state(),
-       Review.debugShow(), Review.debugReset(). */
-    window.Review = Review;
     /* Before the ad SDK can start: the store's answer (or the cached one,
        offline) is what decides whether it starts at all. */
     Purchases.onChange(() => paintPurchase());

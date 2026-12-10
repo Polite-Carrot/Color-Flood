@@ -768,8 +768,8 @@ from, and `git push` is the deploy.
 | `js/share.js` | A finished daily, as three lines you can paste. Pure, so it has a test. |
 | `js/reminders.js` | The daily reminder: local notifications for the next seven days, rebuilt on launch, resume and every finished daily. The plan is pure, so it has a test. |
 | `js/purchases.js` | Remove Ads: the one in-app purchase, Restore, and the cache of who owns it. |
-| `js/review.js` | When the store review pop-up is asked for, and the feedback sent to Firestore. |
-| `js/review-config.js` | The review pop-up's numbers (one `review` block) and the feedback form's settings and wording. |
+| `js/review.js` | When "Enjoying the game?" may be asked, the store's review sheet, and the feedback sent to Firestore. |
+| `js/review-config.js` | The review question's numbers (one `review` block) and wording, and the feedback form's settings. |
 | `firestore.rules` | Firestore security rules: create-only feedback, everything else refused. |
 | `js/haptics.js` | The taps you feel. The same three moments the sound marks, native only. |
 | `js/ads.js` | When an interstitial is allowed to appear, and the Unity calls that show it. A no-op off a phone. |
@@ -991,37 +991,25 @@ web; `test/ads.test.js` covers Unity never starting and a refund.
 
 ### The review pop-up, and feedback
 
-**The review pop-up is Apple's and Google's own**: the StoreKit sheet on iOS
-and Play's in-app review card on Android, through
-`@capacitor-community/in-app-review` **8.0.0** (pinned). It's the stores' pop-up
-and nothing else: no "Do you like…?" question in front of it, no stars, never
-the store page (Apple guideline 5.6.1, Google's In-App Review guidelines).
+As the **capacitor-game-services** skill does it. After the player's **7th
+finished daily puzzle**, once per install, the app asks **"Enjoying the
+game?"**:
 
-It is asked for once the player is back on a **calm screen** (the menu, a
-level list, Random, the calendar, with nothing open over it) after leaving a
-win card, when all of these hold. Every number is in the `review` block of
-**`js/review-config.js`**:
+- **Yes** asks for the store's own sheet: the StoreKit sheet on iOS and
+  Play's in-app review card on Android, through
+  `@capacitor-community/in-app-review` **8.0.0** (pinned).
+- **Not really** opens the private feedback form, worded "What could we do
+  better? This goes straight to us, not to the app store."
 
-- the game just finished was at least the **25th**, every kind counted,
-  replays too (`minGamesFinished`);
-- the app has been opened at least **twice**, so never on the first launch
-  (`minLaunches`);
-- neither the interstitial nor the reminder offer came up on the way from
-  that win card, and the player didn't go straight into another level. If one
-  did, it waits for the next finished game;
-- no interstitial closed in the last **90 seconds** (`minSecondsAfterAd`);
-- it hasn't asked in the last **30 days** (`minDaysBetween`);
-- the screen is still calm **800 ms** later (`calmDelayMs`).
+No stars, and Yes never opens the store page. Gating ratings that way is
+forbidden by Apple guideline 5.6.1 and Google's In-App Review rules.
 
-Never mid-level, never over the win card or any dialog, never on the web. The
-system decides whether the pop-up actually appears (Apple at most 3 times in
-365 days, Google by an unpublished quota) and never says whether it did or
-what was rated, so the game only remembers when it last asked:
-`saved.review` = `{ launches, finished, lastAskedAt }`, which Reset progress
-leaves alone. Anything broken there reads as "never asked". With analytics on,
-each ask logs `review_prompt {action: 'requested'}`. `leaveWin`, `isCalm` and
-the `Review.note…` calls in `js/app.js` are the wiring, adapted from Color
-Match & Merge.
+It comes up 600 ms after a win card's button has done its work: after any
+interstitial and the reminder offer, never on the board, never over another
+dialog, never on the web. `saved.reviewAsked` is set the moment it opens, and
+Reset progress leaves it alone. The numbers (`afterDailies: 7`,
+`delayMs: 600`) and the wording are in **`js/review-config.js`**. With
+analytics on it logs `review_ask {played}` and `review_answer {enjoying}`.
 
 **Android build fix.** In-app-review 8.0.0's `android/build.gradle` names
 `proguard-android.txt`, which Android Gradle Plugin 9 refuses.
@@ -1030,8 +1018,8 @@ Match & Merge.
 it survives every `npm install`; after an `npm install`, run `npx cap sync`
 before building.
 
-**Feedback lives in Settings** — "Send feedback" opens a short form: a
-message (required, up to 1000 characters) and an optional email. A failed
+**Feedback**, from "Not really" or any time from Settings → "Send feedback", is
+a short form: a message (required, up to 1000 characters) and an optional email. A failed
 send keeps the text and says so; success says "Thanks!". It is written with
 **Firestore's REST API** — one HTTPS request, no Firebase SDK, the same on
 iOS, Android and the web — to `feedback` in project `color-flood-730d7`, with
@@ -1042,16 +1030,13 @@ creating exactly that document and nothing else. Deploy them with
 `firebase deploy --only firestore:rules`. View feedback at
 https://console.firebase.google.com/project/color-flood-730d7/firestore/data/~2Ffeedback
 
-**Testing.** Set `debugForce: true` in the `review` block. The pop-up is then
-asked for at the first calm moment of every launch, ignoring the rules. Never
-ship it on; a test fails if it is. Apple shows the sheet every time in a build
-run from Xcode, but it can't be submitted there, and never in TestFlight.
-Google shows the card only in a build installed from Play (the internal
-testing track or internal app sharing). From Safari Web Inspector or
-chrome://inspect: `Review.state()` says why it would or wouldn't ask now,
-`Review.debugShow()` asks now, and `Review.debugReset()` forgets the last ask.
-`test/review.test.js` covers every rule, the build fix and the feedback
-document.
+**Testing.** Finish 7 dailies (the calendar lets you play past days), then
+leave a win card. To see it again, clear the app's data (`adb shell pm clear
+com.politecarrot.colorflood`) or reinstall. Apple shows the sheet every time
+in a build run from Xcode, but it can't be submitted there, and never in
+TestFlight. Google shows the card only in a build installed from Play (the
+internal testing track or internal app sharing). `test/review.test.js` covers
+the ask rule, the build fix and the feedback document.
 
 ## Seeds
 

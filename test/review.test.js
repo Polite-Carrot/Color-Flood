@@ -1,194 +1,43 @@
-/* review.test.js — when the stores' review pop-up is asked for (every
- * scheduling rule), the AGP 9 fix for its Android build, and the feedback
- * form's trip to Firestore. */
+/* review.test.js — when "Enjoying the game?" is asked, the AGP 9 fix for the
+ * in-app-review Android build, and the feedback form's trip to Firestore. */
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import fs, { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { REVIEW } from '../js/review-config.js';
 import {
-    blockedBy, checkFeedback, deviceInfo, feedbackWrite, levelReached, makeReview, newId, readReviewState, sendFeedback,
+    checkFeedback, deviceInfo, feedbackWrite, levelReached, mayAskReview, newId, requestStoreReview, sendFeedback,
 } from '../js/review.js';
 import { agpMajor, patchInAppReviewGradle } from '../scripts/sync-dependencies.js';
 
-const DAY = 24 * 60 * 60 * 1000;
-const T0 = 1_800_000_000_000;
 const cfg = REVIEW;
 
 afterEach(() => { delete globalThis.window; vi.restoreAllMocks(); });
 
-/* A scheduler with its own clock, timers, save and plugin. `launches` is how
-   many launches came BEFORE this one (noteLaunch adds this one). */
-function setup({ stored, launches = 1, platform = 'ios', calm = true, lastAdAt = 0, fail = false, config = {} } = {}) {
-    const c = { ...REVIEW.review, ...config };
-    let saved = stored !== undefined ? stored : { launches };
-    let clock = T0;
-    let adAt = lastAdAt;
-    const asked = [], events = [], timers = [], polls = [];
-    const state = { calm };
-    const R = makeReview(c);
-    R.use({
-        read: () => saved,
-        write: (r) => { saved = JSON.parse(JSON.stringify(r)); },
-        isCalm: () => state.calm,
-        lastAdAt: () => adAt,
-        track: (n, p) => events.push([n, p]),
-        platform: () => platform,
-        plugin: () => (platform === 'web' ? null : { requestReview: async () => { asked.push('InAppReview.requestReview'); if (fail) throw new Error('no Play'); } }),
-        now: () => clock,
-        later: (fn) => timers.push(fn),
-        cancel: (id) => { timers[id - 1] = null; },
-        every: (fn) => polls.push(fn),
-        stop: (id) => { polls[id - 1] = null; },
+describe('"Enjoying the game?"', () => {
+    const ask = (o) => mayAskReview({ platform: 'ios', asked: false, dailies: 7, ...o });
+    it('after the 7th daily, not the 6th', () => {
+        expect(ask({ dailies: 6 })).toBe(false);
+        expect(ask({ dailies: 7 })).toBe(true);
+        expect(ask({ dailies: 40 })).toBe(true);
     });
-    R.noteLaunch();
-    const settle = async () => { timers.splice(0).forEach((f) => f && f()); await new Promise((r) => setImmediate(r)); };
-    return {
-        R, asked, events, state, settle,
-        saved: () => saved,
-        tick: (ms) => { clock += ms; },
-        now: () => clock,
-        setAd: (t) => { adAt = t; },
-        poll: async () => { polls.forEach((f) => f && f()); await settle(); },
-        /* Finish a game (solved = finished puzzles the save records), leave
-           the win card for a calm screen. */
-        finishAndLeave: async (solved) => { R.noteGameFinished(solved); R.atCalm(); await settle(); },
-    };
-}
-
-describe('when the store review pop-up is asked for', () => {
-    it('after the 25th game, not the 24th, and the event says so', async () => {
-        const f = setup();
-        await f.finishAndLeave(24);
-        expect(f.asked).toEqual([]);
-        await f.finishAndLeave(25);
-        expect(f.asked).toEqual(['InAppReview.requestReview']);
-        expect(f.events).toEqual([['review_prompt', { action: 'requested' }]]);
-        expect(f.saved().lastAskedAt).toBe(f.now());
+    it('once per install', () => {
+        expect(ask({ asked: true })).toBe(false);
     });
-    it('counts every finished game, replays too, from what the save already records', async () => {
-        const f = setup();
-        for (let i = 0; i < 24; i++) await f.finishAndLeave(1);   /* the same puzzle, over and over */
-        expect(f.saved().finished).toBe(24);
-        expect(f.asked).toEqual([]);
-        await f.finishAndLeave(1);
-        expect(f.asked).toHaveLength(1);
-        const g = setup({ stored: { launches: 4 } });
-        g.R.noteGameFinished(40);   /* a player from before the counter, 40 puzzles in */
-        expect(g.saved().finished).toBe(40);
+    it('on iOS and Android only: the web has no store sheet', () => {
+        expect(ask({ platform: 'android' })).toBe(true);
+        expect(ask({ platform: 'web' })).toBe(false);
     });
-    it('never on the first launch', async () => {
-        const f = setup({ stored: null });
-        expect(f.saved().launches).toBe(1);
-        await f.finishAndLeave(40);
-        expect(f.asked).toEqual([]);
-        const g = setup({ launches: 1 });
-        expect(g.saved().launches).toBe(2);
-        await g.finishAndLeave(40);
-        expect(g.asked, 'the second launch is fine').toHaveLength(1);
+    it('has the numbers that were asked for', () => {
+        expect(REVIEW.review).toEqual({ afterDailies: 7, delayMs: 600 });
     });
-    it('at most once every 30 days', async () => {
-        const f = setup();
-        await f.finishAndLeave(25);
-        await f.finishAndLeave(26);
-        f.tick(29 * DAY);
-        await f.finishAndLeave(50);
-        expect(f.asked, 'not inside 30 days').toHaveLength(1);
-        f.tick(DAY + 1000);
-        await f.finishAndLeave(51);
-        expect(f.asked, 'again after 30 days').toHaveLength(2);
-    });
-    it('never within 90 seconds of an interstitial closing', async () => {
-        const f = setup();
-        f.setAd(f.now() - 89_000);
-        await f.finishAndLeave(30);
-        expect(f.asked).toEqual([]);
-        f.setAd(f.now() - 91_000);
-        await f.finishAndLeave(31);
-        expect(f.asked).toHaveLength(1);
-    });
-    it('only on a calm screen, and never while app.js holds it', async () => {
-        const f = setup({ calm: false });
-        await f.finishAndLeave(30);
-        expect(f.asked, 'not on the board, the win card or under a dialog').toEqual([]);
-        f.state.calm = true;
-        f.R.hold(true);
-        f.R.atCalm();
-        await f.settle();
-        expect(f.asked, 'held while the ad and the reminder offer are decided').toEqual([]);
-        f.R.hold(false);
-        f.R.atCalm();
-        await f.settle();
-        expect(f.asked, 'still pending once released').toHaveLength(1);
-    });
-    it('another card, or starting a level, waits for the next finished game', async () => {
-        const f = setup();
-        f.R.noteGameFinished(30); f.R.noteOtherCard(); f.R.atCalm(); await f.settle();
-        expect(f.asked, 'the ad or the reminder offer came first').toEqual([]);
-        f.R.noteGameFinished(31); f.R.noteLevelStart(); f.R.atCalm(); await f.settle();
-        expect(f.asked, 'went straight into the next level').toEqual([]);
-        f.R.atCalm(); await f.settle();
-        expect(f.asked, 'and stays dropped back on the menu').toEqual([]);
-        await f.finishAndLeave(32);
-        expect(f.asked, 'next game, straight to a calm screen').toHaveLength(1);
-    });
-    it('a card arriving during the calm delay still stops it', async () => {
-        const f = setup();
-        f.R.noteGameFinished(30); f.R.atCalm(); f.R.noteOtherCard(); await f.settle();
-        expect(f.asked).toEqual([]);
-    });
-    it('broken or missing storage never blocks it for good', async () => {
-        for (const bad of ['not json', [], null, 7, { launches: 'two', lastAskedAt: 'yesterday' },
-            { launches: -5, finished: -1, lastAskedAt: -1 }, { launches: 3, lastAskedAt: 1e20 }, { launches: NaN, finished: Infinity }]) {
-            const s = readReviewState(bad, T0);
-            expect(s.lastAskedAt, JSON.stringify(bad)).toBe(0);
-            expect(s.launches).toBeGreaterThanOrEqual(0);
-            expect(Number.isFinite(s.finished)).toBe(true);
-        }
-        const f = setup({ stored: { launches: 3, lastAskedAt: 1e20 } });
-        await f.finishAndLeave(30);
-        expect(f.asked, 'a last-asked time in the future reads as never').toHaveLength(1);
-        expect(readReviewState({ launches: 3, finished: 30, lastAskedAt: T0 }, T0)).toEqual({ launches: 3, finished: 30, lastAskedAt: T0 });
-    });
-    it('a refused request is still recorded, and never retried this month', async () => {
-        const f = setup({ fail: true });
-        await f.finishAndLeave(30);
-        expect(f.asked).toHaveLength(1);
-        expect(f.saved().lastAskedAt).toBe(f.now());
-        await f.finishAndLeave(31);
-        expect(f.asked).toHaveLength(1);
-    });
-    it('never on the web: there is no store', async () => {
-        const f = setup({ platform: 'web' });
-        await f.finishAndLeave(40);
-        expect(f.asked).toEqual([]);
-        expect(f.R.state().now).toBe('web');
-        expect(blockedBy({ launches: 9, finished: 99, lastAskedAt: 0 }, { platform: 'web', forced: true }, T0)).toBe('web');
-    });
-    it('Android follows the same rules', async () => {
-        const f = setup({ platform: 'android' });
-        await f.finishAndLeave(24);
-        await f.finishAndLeave(25);
-        expect(f.asked).toHaveLength(1);
-    });
-    it('debugForce asks at the first calm moment of each launch, once, ignoring the rules', async () => {
-        const f = setup({ stored: null, config: { debugForce: true }, calm: false });
-        await f.poll();
-        expect(f.asked, 'not until the screen is calm').toEqual([]);
-        f.state.calm = true;
-        await f.poll();
-        expect(f.asked, 'first launch, no games, still asks').toHaveLength(1);
-        await f.finishAndLeave(1);
-        await f.poll();
-        expect(f.asked, 'once a launch').toHaveLength(1);
-        const web = setup({ platform: 'web', config: { debugForce: true } });
-        await web.poll();
-        expect(web.asked, 'and never on the web').toEqual([]);
-    });
-    it('has the numbers that were asked for, in one block, with debugForce off', () => {
-        expect(REVIEW.review).toEqual({
-            minGamesFinished: 25, minLaunches: 2, minDaysBetween: 30, minSecondsAfterAd: 90, calmDelayMs: 800, debugForce: false,
-        });
+    it('Yes asks for the store\'s own sheet, and a refusal never throws', async () => {
+        const calls = [];
+        globalThis.window = { Capacitor: { registerPlugin: (n) => ({ requestReview: async () => { calls.push(n); } }) } };
+        await expect(requestStoreReview()).resolves.toBe(true);
+        expect(calls).toEqual(['InAppReview']);
+        globalThis.window = { Capacitor: { registerPlugin: () => ({ requestReview: async () => { throw new Error('no Play'); } }) } };
+        await expect(requestStoreReview()).resolves.toBe(false);
     });
     it('the plugin is @capacitor-community/in-app-review 8.0.0, pinned', () => {
         const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));

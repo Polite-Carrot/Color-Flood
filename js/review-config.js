@@ -7,36 +7,17 @@ export const REVIEW = {
        of feedback so one Firestore collection can serve several games. */
     GAME_NAME: 'Color Flood',
     GAME_ID: 'color-flood',
-    /* ── The store review pop-up ─────────────────────────────────────────────
-       The stores' own pop-up and nothing else (@capacitor-community/in-app-
-       review): Apple's StoreKit sheet, Google Play's in-app review card. No
-       question of ours comes before it, no stars, and it never opens the
-       store page: Apple guideline 5.6.1 and Google's In-App Review rules
-       forbid all three. Asked for once the player is back on a calm screen
-       (menu, level list, Random, calendar, nothing open over it) after
-       leaving a win card. App only; the website never asks. Every number
-       for it is here. */
+    /* ── "Enjoying the game?" (the capacitor-game-services skill) ───────────────
+       Asked once per install, app only, after leaving a win card. Yes opens
+       the store's own review sheet (@capacitor-community/in-app-review);
+       Not really opens the private feedback form. Never stars, never the
+       store page: Apple 5.6.1 and Google's In-App Review rules forbid it. */
     review: {
-        /* Games finished, all kinds together (both campaigns, the daily,
-           random boards, replays too). 25 = it may ask after the 25th, and
-           after any later one. */
-        minGamesFinished: 25,
-        /* Launches of the app, this one included. 2 = never on the first. */
-        minLaunches: 2,
-        /* At most once in this many days. Apple adds its own limit (3 times
-           in 365 days) and Google an unpublished quota; neither says whether
-           the pop-up showed or what was rated, so all the game remembers is
-           when it last asked. */
-        minDaysBetween: 30,
-        /* Never within this many seconds of an interstitial ad closing. */
-        minSecondsAfterAd: 90,
-        /* Once the player is back on a calm screen, wait this long and check
-           it is still calm before asking. */
-        calmDelayMs: 800,
-        /* Testing only: ask at the first calm moment of every launch,
-           ignoring the numbers above, so a build run from Xcode or Android
-           Studio shows the sheet. Never ship with this true. */
-        debugForce: false,
+        /* Finished daily puzzles before it may ask. */
+        afterDailies: 7,
+        /* Wait after the win card's button has navigated, then ask only if
+           nothing else is open. */
+        delayMs: 600,
     },
     /* ── Feedback (Settings → Send feedback) ───────────────────────────────── */
     MESSAGE_MAX: 1000,
@@ -60,6 +41,13 @@ export const REVIEW = {
     },
     /* ── Wording ─────────────────────────────────────────────────────────── */
     COPY: {
+        askTitle: 'Enjoying the game?',
+        askLine: 'Seven daily puzzles down. How is it going?',
+        askYes: 'Yes',
+        askNo: 'Not really',
+        betterTitle: 'What could we do better?',
+        betterLine: 'This goes straight to us, not to the app store.',
+        betterPlaceholder: 'Tell us what to change…',
         settingsRow: 'Send feedback',
         settingsButton: 'Write…',
         feedbackTitle: 'Send feedback',

@@ -327,6 +327,18 @@
   </div>
 </div>
 
+<!-- "Enjoying the game?" once per install after the 7th daily. Words from js/review-config.js. -->
+<div id="overlay-review-ask" class="overlay" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="review-ask-title">
+    <h2 id="review-ask-title"></h2>
+    <p id="review-ask-line" class="modal__line"></p>
+    <div class="modal__actions">
+      <button id="review-yes" class="btn btn--primary" type="button"></button>
+      <button id="review-no" class="btn" type="button"></button>
+    </div>
+  </div>
+</div>
+
 <!-- The feedback form, opened from Settings → Send feedback. Its words come
      from js/review-config.js and are filled in by app.js. -->
 <div id="overlay-feedback" class="overlay" hidden>
